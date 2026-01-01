@@ -5,9 +5,8 @@ pub mod view;
 use crate::style::NodeStyle;
 use egui::text::LayoutJob;
 use egui::{Galley, Pos2, Rect, Ui, vec2};
-
 use petgraph::{graph::NodeIndex, stable_graph::StableGraph};
-use rust_sugiyama::configure::Config;
+use rust_sugiyama::configure::{Config, RankingType};
 
 pub trait BlockLike: Clone {
     fn title(&self) -> &String;
@@ -17,7 +16,7 @@ pub trait BlockLike: Clone {
 #[derive(Clone, Debug, Copy)]
 pub enum EdgeKind {
     Taken,
-    FallThrough,
+    NotTaken,
     Unconditional,
 }
 
@@ -55,6 +54,7 @@ impl From<&LayoutConfig> for Config {
     fn from(lhs: &LayoutConfig) -> Self {
         Config {
             vertex_spacing: lhs.vertex_spacing,
+            ranking_type: RankingType::Down,
             ..Default::default()
         }
     }
@@ -71,8 +71,13 @@ pub fn get_block_rectangle<N: BlockLike>(
     // get the text galley so we can get information related to it.
     let body_galley = ui.fonts_mut(|f| f.layout_job(block.body_layouts()));
 
-    // ge the total size of the height including the padding, the text and the header.
-    let block_height = style.header_height + style.padding.y * 2.0 + body_galley.size().y;
+    // get the total size of the height including the padding, the text and the header.
+    let block_height = match &style.header_block_style {
+        Some(header_block_style) => {
+            header_block_style.height + style.padding.y * 2.0 + body_galley.size().y
+        }
+        None => style.padding.y * 2.0 + body_galley.size().y,
+    };
 
     // create a rectangle starting from the start of our block and is the size we've calculated
     // from the content in the block.

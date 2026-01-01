@@ -3,7 +3,6 @@ use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, HashSet},
 };
-
 pub type GridCoord = (usize, usize);
 
 #[derive(Clone, Copy, Debug)]
@@ -33,26 +32,19 @@ impl Grid {
     }
 
     /// Gets all valid 4-direction neighbors of `coords` inside the grid.
-    fn cardinal_neighbors(&self, coords: GridCoord) -> Vec<GridCoord> {
-        let (x, y) = coords;
-        let mut neighbors = Vec::new();
+    fn cardinal_neighbors(&self, coords: GridCoord) -> impl Iterator<Item = GridCoord> + '_ {
+        const DIRS: [(isize, isize); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
-        if x + 1 < self.cols {
-            neighbors.push((x + 1, y));
-        }
-        if let Some(nx) = x.checked_sub(1) {
-            neighbors.push((nx, y));
-        }
+        DIRS.into_iter().filter_map(move |(dx, dy)| {
+            let nx = coords.0 as isize + dx;
+            let ny = coords.1 as isize + dy;
 
-        if y + 1 < self.rows {
-            neighbors.push((x, y + 1));
-        }
-
-        if let Some(ny) = y.checked_sub(1) {
-            neighbors.push((x, ny));
-        }
-
-        neighbors
+            if nx >= 0 && ny >= 0 && nx < self.cols as isize && ny < self.rows as isize {
+                Some((nx as usize, ny as usize))
+            } else {
+                None
+            }
+        })
     }
 
     /// Convert a position to a place in the grid.
@@ -151,7 +143,7 @@ pub struct CellBase {
 }
 
 impl CellBase {
-    const fn new() -> Self {
+    const fn blank() -> Self {
         Self {
             g: f32::INFINITY,
             h: 0.0,
@@ -165,8 +157,8 @@ impl CellBase {
 }
 
 pub struct AStar<'a> {
+    /// We map grid coordinates to cell information.
     field: &'a CostField,
-    // /// We map grid coordinates to cell information.
 }
 
 impl<'a> AStar<'a> {
@@ -271,16 +263,12 @@ impl<'a> AStar<'a> {
                 let step_dir = Grid::get_direction(current, neighbor);
 
                 // if the direction is different from parent to child than child to neighbor, add penalty.
-                let turn_pen = if Some(step_dir) != incoming_dir {
-                    1.0
-                } else {
-                    0.0
-                };
+                let turn_pen = f32::from(incoming_dir != Some(step_dir));
 
                 // get the cost that it would take to go from our current cell to this neighbor.
                 let candidate_cost = cells[&current].g + neighbor_cost + turn_pen;
 
-                let neighbor_cell = cells.entry(neighbor).or_insert_with(CellBase::new);
+                let neighbor_cell = cells.entry(neighbor).or_insert_with(CellBase::blank);
 
                 if candidate_cost < neighbor_cell.g {
                     neighbor_cell.g = candidate_cost;

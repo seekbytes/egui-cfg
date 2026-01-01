@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-
 use crate::BlockLike;
 use crate::CfgLayout;
 use crate::EdgeKind;
@@ -8,7 +7,7 @@ use crate::LayoutConfig;
 use crate::get_cfg_layout;
 use crate::route::{AStar, CostField, Grid};
 use crate::style::NodeStyle;
-use egui::emath::easing;
+use egui::emath::{GuiRounding};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use petgraph::graph::NodeIndex;
 use petgraph::prelude::StableGraph;
@@ -42,22 +41,21 @@ pub struct PortLine {
     pub to: PortSlot,
 }
 
-pub struct CfgView<'a, N: BlockLike, E: EdgeLike> {
+pub struct CfgView<N: BlockLike, E: EdgeLike> {
     graph: StableGraph<N, E>,
     layout_config: LayoutConfig,
     block_rects: HashMap<NodeIndex, Rect>,
     port_positions: HashMap<PortSlot, Pos2>,
     port_lines: Vec<PortLine>,
-    pub style: &'a NodeStyle,
-    selected: &'a mut Option<NodeIndex>,
+    pub style: NodeStyle,
+    layout: Option<CfgLayout>,
 }
 
-impl<'a, N: BlockLike, E: EdgeLike> CfgView<'a, N, E> {
+impl<N: BlockLike, E: EdgeLike> CfgView<N, E> {
     pub fn new(
         graph: StableGraph<N, E>,
         config: LayoutConfig,
-        selected: &'a mut Option<NodeIndex>,
-        style: &'a NodeStyle,
+        style: NodeStyle,
     ) -> Self {
         Self {
             graph,
@@ -66,132 +64,140 @@ impl<'a, N: BlockLike, E: EdgeLike> CfgView<'a, N, E> {
             block_rects: HashMap::new(),
             port_lines: Vec::new(),
             port_positions: HashMap::new(),
-            selected,
+            layout: None,
         }
     }
 
     /// Get a rectangle the encompasses every block node placed.
-    fn get_world_rect(&self, expand: Option<f32>) -> Rect {
-        let mut bounds = egui::Rect::NOTHING;
+    fn get_world_rect(&self) -> Rect {
+        let mut bounds = Rect::NOTHING;
 
         // unionize all the rects we created.
         for rects in self.block_rects.values() {
             bounds = bounds.union(*rects);
         }
 
-        bounds.expand(expand.unwrap_or(100.0))
-    }
-
-    fn handle_block_interaction(&mut self, ui: &mut Ui, rect: &Rect, node: &NodeIndex) {
-        let id = ui.make_persistent_id(("node", node.index()));
-
-        let response = ui.interact(*rect, id, egui::Sense::click());
-
-        // if we clicked on something that wasn't a rectangle.
-        if ui.input(|i| i.pointer.any_pressed()) && !response.hovered() {
-            *self.selected = None;
-        }
-
-        if response.clicked() {
-            *self.selected = Some(*node)
-        }
-
-        let glow_on = response.hovered() || *self.selected == Some(*node);
-
-        // goes from 0 to 1 over time, once we've hovered or selected.
-        let t = ui.ctx().animate_bool(id, glow_on) * 0.4;
-
-        if t > 0.0 {
-            // we will increase the outline over time.
-            let outline_width = 4.0 * easing::back_out(t);
-
-            ui.painter().rect(
-                *rect,
-                CornerRadius::same(self.style.rounding),
-                Color32::TRANSPARENT,
-                Stroke::new(outline_width, self.style.select.color.gamma_multiply(0.50)),
-                StrokeKind::Outside,
-            );
-        }
+        bounds.expand(10.0)
     }
 
     /// This will draw blocks in the egui ui panel, and also push the position on the
     /// block rectangle to a hashmap, so that we can use it later.
-    fn assign_and_draw_blocks(&mut self, ui: &mut Ui, layout: &CfgLayout) {
-        for (node, coords) in &layout.coords {
-            let (x, y) = (coords.0 as f32, coords.1 as f32);
+    fn assign_and_draw_blocks(&mut self, ui: &mut Ui) {
+        let lay = self.layout.as_ref();
 
-            // get the target basic block from the graph.
-            let block = self.graph[*node].clone();
+        if let Some(layout) = lay {
+            for (node, coords) in &layout.coords {
+                let (x, y) = (coords.0 as f32, coords.1 as f32);
 
-            let style = self.style;
+                // get the target basic block from the graph.
+                let block = &self.graph[*node];
 
-            // get the rectangle of our basic block or just node.
-            let (mut block_rectangle, body_galley) = crate::get_block_rectangle(ui, &block, style);
+                // get the rectangle of our basic block or just node.
+                let (mut block_rectangle, body_galley) =
+                    crate::get_block_rectangle(ui, block, &self.style);
 
-            // give the rectangle the correct position.
-            block_rectangle.set_center(Pos2::new(x, y));
+                // give the rectangle the correct position.
+                block_rectangle.set_center(Pos2::new(x, y));
 
-            // TODO: have a setting that disables interaction somehow.
-            self.handle_block_interaction(ui, &block_rectangle, node);
+                match &self.style.header_block_style {
+                    None => {
 
-            // draw the entire node block.
-            ui.painter().rect(
-                block_rectangle,
-                CornerRadius::same(style.rounding),
-                style.fill,
-                egui::Stroke {
-                    color: style.header_fill,
-                    ..style.stroke
-                },
-                StrokeKind::Inside,
-            );
+                        let shadow = egui::epaint::Shadow {
+                            offset: [2, 2],
+                            blur: 4,
+                            spread: 0,
+                            color: Color32::from_black_alpha(80),
+                        };
 
-            // the header rectangle, width is the size of the block, then we just add the header height.
-            let header_rectangle = Rect::from_min_max(
-                block_rectangle.min,
-                pos2(
-                    block_rectangle.max.x,
-                    block_rectangle.min.y + style.header_height,
-                ),
-            );
+                        let mut shadow_rect = block_rectangle.expand(2.0);
+                        let (move_x, move_y) = match (shadow.offset.first(), shadow.offset.get(1)) {
+                            (Some(x), Some(y)) => (*x,*y),
+                            _ => (0, 0),
+                        };
+                        shadow_rect.set_center(Pos2::new(x + move_x as f32, y + move_y as f32));
+                        ui.painter().rect_filled(
+                            shadow_rect,
+                            CornerRadius::same(self.style.rounding),
+                            shadow.color,
+                        );
 
-            ui.painter().rect(
-                header_rectangle,
-                CornerRadius {
-                    nw: style.rounding,
-                    ne: style.rounding,
-                    se: 0,
-                    sw: 0,
-                },
-                style.header_fill,
-                Stroke::NONE,
-                StrokeKind::Inside,
-            );
+                        // draw the entire node block.
+                        ui.painter().rect(
+                            block_rectangle,
+                            CornerRadius::same(self.style.rounding),
+                            self.style.basic_block_style.bg_color,
+                            self.style.basic_block_style.stroke,
+                            StrokeKind::Inside,
+                        );
 
-            // block title, could be empty or not.
-            let label = block.title().to_string();
+                        let text_pos = pos2(
+                            block_rectangle.min.x + self.style.padding.x,
+                            block_rectangle.min.y + self.style.padding.y,
+                        );
+                        ui.painter().galley(text_pos, body_galley, Color32::WHITE);
+                    }
+                    Some(header_block_style) => {
 
-            // NOTE: have an option to put the title in the middle of the header rectangle.
-            let label_pos = header_rectangle.left_center() + vec2(style.button_padding.x, 0.0);
+                        // draw the entire node block.
+                        ui.painter().rect(
+                            block_rectangle,
+                            CornerRadius::same(self.style.rounding),
+                            self.style.basic_block_style.bg_color,
+                            Stroke {
+                                color: header_block_style.bg_color,
+                                ..self.style.basic_block_style.stroke
+                            },
+                            StrokeKind::Inside,
+                        );
 
-            ui.painter().text(
-                label_pos,
-                Align2::LEFT_CENTER,
-                label,
-                style.label_font.clone(),
-                Color32::WHITE,
-            );
+                        // the header rectangle, width is the size of the block, then we just add the header height.
+                        let header_rectangle = Rect::from_min_max(
+                            block_rectangle.min,
+                            pos2(
+                                block_rectangle.max.x,
+                                block_rectangle.min.y + header_block_style.height,
+                            ),
+                        );
 
-            let text_pos = pos2(
-                block_rectangle.min.x + style.padding.x,
-                header_rectangle.max.y + style.padding.y,
-            );
+                        ui.painter().rect(
+                            header_rectangle,
+                            CornerRadius {
+                                nw: self.style.rounding,
+                                ne: self.style.rounding,
+                                se: 0,
+                                sw: 0,
+                            },
+                            header_block_style.bg_color,
+                            Stroke::NONE,
+                            StrokeKind::Inside,
+                        );
 
-            ui.painter().galley(text_pos, body_galley, Color32::WHITE);
+                        // block title, could be empty or not.
+                        let label = block.title().to_string();
 
-            // add our newly created block rectangle.
-            self.block_rects.insert(*node, block_rectangle);
+                        // NOTE: have an option to put the title in the middle of the header rectangle.
+                        let label_pos =
+                            header_rectangle.left_center() + vec2(self.style.button_padding.x, 0.0);
+
+                        ui.painter().text(
+                            label_pos,
+                            Align2::LEFT_CENTER,
+                            label,
+                            self.style.label_font.clone(),
+                            Color32::WHITE,
+                        );
+
+                        let text_pos = pos2(
+                            block_rectangle.min.x + self.style.padding.x,
+                            header_rectangle.max.y + self.style.padding.y,
+                        );
+                        ui.painter().galley(text_pos, body_galley, Color32::WHITE);
+                    }
+                }
+
+                // add our newly created block rectangle.
+                self.block_rects.insert(*node, block_rectangle);
+            }
         }
     }
 
@@ -231,73 +237,80 @@ impl<'a, N: BlockLike, E: EdgeLike> CfgView<'a, N, E> {
                     self.port_positions.insert(port, pos);
                 }
 
-                for (i, mut pos) in Self::layout_ports_on_rect(rect, PortKind::Output, outputs)
+                for (i, pos) in Self::layout_ports_on_rect(rect, PortKind::Output, outputs)
                     .into_iter()
                     .enumerate()
                 {
                     let port = PortSlot::new(node, i, PortKind::Output);
                     // we offset so the ports don't overlap with the basic block rectangles.
-                    pos.y += PORT_OFFSET;
                     self.port_positions.insert(port, pos);
                 }
             }
         }
     }
 
-    fn draw_arrow_tip(&self, ui: &mut Ui, tip: Pos2, dir: Option<egui::Vec2>, selected: bool) {
-        let size = self.style.edge.width * 4.0;
+    fn draw_arrow_tip(&self, ui: &mut Ui, tip: Pos2, dir: Option<egui::Vec2>,   stroke: Stroke, ) {
+        let ppp = ui.painter().pixels_per_point();
+        let size = self.style.unconditional_edge_stroke.width * 4.0;
 
-        // get the unit direction of the arrow
-        let dir = dir.unwrap_or(vec2(0.0, 1.0)).normalized();
+        let dir = dir.unwrap_or(vec2(0.0, 0.5)).normalized();
 
-        // get the base of the triangle.
+        let tip = GuiRounding::round_to_pixels(tip, ppp);
+
         let base = tip - dir * size;
-
-        // set the vector perpendicular to tip->base, half the size of the base.
         let perp = vec2(-dir.y, dir.x) * (size * 0.5);
 
         let p1 = base + perp;
         let p2 = base - perp;
 
-        let (color, edge) = {
-            if selected {
-                (self.style.select.color, self.style.select)
-            } else {
-                (self.style.edge.color, self.style.edge)
-            }
-        };
-
-        ui.painter()
-            .add(egui::Shape::convex_polygon(vec![tip, p1, p2], color, edge));
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![tip, p1, p2],
+            stroke.color,
+            stroke,
+        ));
     }
 
-    fn draw_ports(&mut self, ui: &mut egui::Ui) {
-        let target_ports: Vec<_> = self.selected.map_or(Vec::new(), |target| {
-            self.port_lines
-                .iter()
-                .filter_map(|l| (l.from.node == target).then_some(l.to))
-                .collect()
-        });
+    fn draw_ports(&mut self, ui: &mut Ui) {
 
-        for (slot, mut pos) in self.port_positions.clone() {
+        for (slot, pos) in &self.port_positions {
             match slot.kind {
-                PortKind::Output => {
-                    // draw the port closer to the block.
-                    pos.y -= PORT_OFFSET - 2.0;
-
-                    let radius = self.style.edge.width * 3.0;
-
-                    ui.painter().circle_stroke(pos, radius, self.style.edge);
-                    ui.painter().circle_filled(pos, radius, self.style.fill);
-                }
-
                 PortKind::Input => {
+                    let mut pos = *pos;
                     // draw the port closer to the block.
                     pos.y += PORT_OFFSET;
-
-                    self.draw_arrow_tip(ui, pos, None, target_ports.contains(&slot));
+                    let edge_kind = self.edge_kind_for_input_port(slot);
+                    let stroke = self.stroke_for_edge_kind(edge_kind);
+                    self.draw_arrow_tip(ui, pos, None, stroke);
                 }
+                _ => continue,
             }
+        }
+    }
+
+    fn edge_kind_for_input_port(&self, port: &PortSlot) -> Option<EdgeKind> {
+        if port.kind != PortKind::Input {
+            return None;
+        }
+
+        self.port_lines
+            .iter()
+            .find(|pl| pl.to == *port)
+            .and_then(|pl| {
+                self.graph
+                    .find_edge(pl.from.node, pl.to.node)
+                    .and_then(|e| self.graph.edge_weight(e))
+                    .map(|e| e.kind())
+            })
+
+    }
+
+    fn stroke_for_edge_kind(&self, kind: Option<EdgeKind>) -> Stroke {
+
+        match kind {
+            Some(EdgeKind::NotTaken) => Stroke::new(1.0, Color32::RED),
+            Some(EdgeKind::Taken) => Stroke::new(1.0, Color32::GREEN),
+            Some(EdgeKind::Unconditional) => self.style.unconditional_edge_stroke,
+            None => self.style.unconditional_edge_stroke,
         }
     }
 
@@ -385,7 +398,7 @@ impl<'a, N: BlockLike, E: EdgeLike> CfgView<'a, N, E> {
         }
     }
 
-    fn build_field(&self, scene: egui::Rect) -> CostField {
+    fn build_field(&self, scene: Rect) -> CostField {
         let grid = Grid::from_scene(scene, 3.0);
 
         let mut field = CostField::new(grid);
@@ -398,15 +411,12 @@ impl<'a, N: BlockLike, E: EdgeLike> CfgView<'a, N, E> {
         field
     }
 
-    fn draw_edges(&mut self, ui: &mut egui::Ui, scene_rect: egui::Rect) {
-        let field = self.build_field(scene_rect);
-
+    fn draw_edges(&mut self, ui: &mut Ui, scene_rect: Rect) {
         let id = ui.make_persistent_id("cfg_edge_cache_v1");
-        let mut routed_polylines: Vec<(Vec<egui::Pos2>, PortLine)> = Vec::new();
 
         if let Some(lines) = ui
             .ctx()
-            .data_mut(|d| d.get_persisted::<Vec<(Vec<egui::Pos2>, PortLine)>>(id))
+            .data_mut(|d| d.get_persisted::<Vec<(Vec<Pos2>, PortLine)>>(id))
         {
             for (poly, pl) in lines {
                 let edge_kind = self
@@ -415,74 +425,95 @@ impl<'a, N: BlockLike, E: EdgeLike> CfgView<'a, N, E> {
                     .and_then(|e| self.graph.edge_weight(e))
                     .map(|e| e.kind());
 
-                let should_dash = matches!(edge_kind, Some(EdgeKind::FallThrough));
-
-                let is_selected = matches!(*self.selected, Some(node) if pl.from.node == node);
-
-                if should_dash && is_selected {
-                    ui.painter().add(egui::Shape::dotted_line(
-                        &poly,
-                        self.style.select.color.gamma_multiply(0.5),
-                        12.0,
-                        2.0,
-                    ));
-
-                    continue;
-                }
-
-                if is_selected {
-                    ui.painter()
-                        .add(egui::Shape::line(poly.clone(), self.style.select));
-
-                    continue;
-                }
+                let style_for_edge = match edge_kind {
+                    Some(EdgeKind::NotTaken) => Stroke::new(1.0, Color32::RED),
+                    Some(EdgeKind::Taken) => Stroke::new(1.0, Color32::GREEN),
+                    Some(EdgeKind::Unconditional) => self.style.unconditional_edge_stroke,
+                    _ => self.style.unconditional_edge_stroke,
+                };
 
                 ui.painter()
-                    .add(egui::Shape::line(poly.clone(), self.style.edge));
+                    .add(egui::Shape::line(poly.clone(), style_for_edge));
+            }
+        } else {
+            let mut routed_polylines: Vec<(Vec<Pos2>, PortLine)> = Vec::with_capacity(self.port_lines.len());
+
+            let field = self.build_field(scene_rect);
+            for pl in &self.port_lines {
+                let Some(&from) = self.port_positions.get(&pl.from) else {
+                    continue;
+                };
+
+                let Some(&to) = self.port_positions.get(&pl.to) else {
+                    continue;
+                };
+
+                let mut astar = AStar::new(&field);
+
+                if let Some(poly) = astar.find_path(from, to) {
+                    routed_polylines.push((poly, pl.clone()));
+                }
             }
 
-            return;
-        }
-
-        for pl in &self.port_lines {
-            let Some(&from) = self.port_positions.get(&pl.from) else {
-                continue;
-            };
-
-            let Some(&to) = self.port_positions.get(&pl.to) else {
-                continue;
-            };
-
-            let mut astar = AStar::new(&field);
-
-            if let Some(poly) = astar.find_path(from, to) {
-                routed_polylines.push((poly, pl.clone()));
+            for (poly, _) in routed_polylines.iter() {
+                ui.painter().add(egui::Shape::line(
+                    poly.clone(),
+                    self.style.unconditional_edge_stroke,
+                ));
             }
-        }
 
-        for (poly, _) in routed_polylines.iter() {
-            ui.painter()
-                .add(egui::Shape::line(poly.clone(), self.style.edge));
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(id, routed_polylines));
         }
-
-        ui.ctx()
-            .data_mut(|d| d.insert_persisted(id, routed_polylines));
     }
 
     pub fn show(&mut self, ui: &mut Ui, scene_rect: &mut Rect) {
-        // calculate the layout of the graph.
-        // btw this should be pretty cheap to calculate.
-        let layout = get_cfg_layout(ui, &self.graph, &self.layout_config, self.style);
+        let layout = match &self.layout {
+            None => {
+                let id = ui.make_persistent_id("cfg_edge_cache_v1");
+
+                ui.ctx().data_mut(|d| {
+                    d.remove_temp::<Vec<(Vec<Pos2>, PortLine)>>(id);
+                });
+                // calculate the layout of the graph.
+                // btw this should be pretty cheap to calculate.
+                self.layout =
+                    Some(get_cfg_layout(ui, &self.graph, &self.layout_config, &self.style));
+                self.layout.as_ref().unwrap()
+            }
+            Some(lay) => lay,
+        };
 
         egui::Scene::new()
-            .max_inner_size([layout.width as f32 + 800.0, layout.height as f32 + 800.0])
-            .zoom_range(0.1..=2.0)
+            .max_inner_size([layout.width as f32, layout.height as f32])
+            .zoom_range(1.0..=3.0)
             .show(ui, scene_rect, |ui| {
-                self.assign_and_draw_blocks(ui, &layout);
+                self.assign_and_draw_blocks(ui);
                 self.assign_port_positions();
                 self.assign_port_lines();
-                self.draw_edges(ui, self.get_world_rect(None));
+                self.draw_edges(ui, self.get_world_rect());
                 self.draw_ports(ui);
             });
+
+        let ctx = ui.ctx();
+        let screen_rect = ctx.content_rect();
+
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("overlay_text"),
+        ));
+
+        let pos = pos2(
+            screen_rect.right() - 10.0,
+            screen_rect.bottom() - 10.0,
+        );
+
+        painter.text(
+            pos,
+            Align2::RIGHT_BOTTOM,
+            "Created with egui-cfg",
+            egui::FontId::monospace(9.0),
+            egui::Color32::BLACK,
+        );
     }
 }

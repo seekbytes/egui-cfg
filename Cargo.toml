@@ -14,6 +14,13 @@ readme = "README.md"
 egui = "0.33.3"
 petgraph = "0.8.3"
 rust-sugiyama = "0.4.0"
+wasm-bindgen-futures = "0.4.56"
+eframe = { version = "0.33.3", features = ["glow"] }
+web-sys = "0.3.70"
+log = "0.4.29"
 
 [dev-dependencies]
 eframe = "0.33.3"
+
+[profile.release]
+debug = true

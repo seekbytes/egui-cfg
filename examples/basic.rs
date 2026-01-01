@@ -57,12 +57,12 @@ fn build_dummy_cfg() -> StableGraph<BasicBlock, EdgeKind> {
         code: vec!["pop rbp".into(), "ret".into()],
     });
 
-    g.add_edge(entry, cond, EdgeKind::FallThrough);
+    g.add_edge(entry, cond, EdgeKind::NotTaken);
     g.add_edge(cond, then_, EdgeKind::Taken);
-    g.add_edge(cond, else_, EdgeKind::FallThrough);
+    g.add_edge(cond, else_, EdgeKind::NotTaken);
     g.add_edge(then_, exit, EdgeKind::Unconditional);
     g.add_edge(else_, exit, EdgeKind::Unconditional);
-    g.add_edge(then_, cond, EdgeKind::FallThrough);
+    g.add_edge(then_, cond, EdgeKind::NotTaken);
 
     g
 }
@@ -78,16 +78,16 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ctx, |ui| {
             CfgView::new(
-                self.graph.clone(),
+                self.graph,
                 LayoutConfig::default(),
-                &mut self.selected,
-                &self.style,
+                self.style,
             )
             .show(ui, &mut self.scene_rect);
         });
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let scene_rect = Rect::from_min_size(pos2(-1000.0, -1000.0), vec2(2000.0, 2000.0));
 
